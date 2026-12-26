@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rez_next_runtime::RezRuntime;
+use rez_next_runtime::{RezRuntime, RezRuntimeError};
 
 use crate::env::{EnvAction, EnvDelta, ResolvedEnv, env_key, path_separator};
 use crate::error::{Error, Result};
@@ -16,9 +16,12 @@ use crate::{Environment, ResolveRequest};
 ///
 /// # Errors
 ///
-/// Returns [`Error::Resolve`] for SDK resolution and activation failures, or
-/// when called inside a Tokio runtime. Async callers must use
-/// [`resolve_env_async`]. Invalid repository paths return [`Error::PackagePath`].
+/// Returns [`Error::MissingPackage`] when a required package family is absent,
+/// [`Error::UnsupportedPlatform`] for an unsupported target platform,
+/// [`Error::PackageDefinition`] when a repository package definition cannot be
+/// loaded, [`Error::PackagePath`] for invalid repository paths, and
+/// [`Error::Resolve`] for other SDK resolution and activation failures or when
+/// called inside a Tokio runtime. Async callers must use [`resolve_env_async`].
 pub fn resolve_env(request: &ResolveRequest) -> Result<ResolvedEnv> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(resolve_error(
@@ -46,9 +49,12 @@ pub fn resolve_env(request: &ResolveRequest) -> Result<ResolvedEnv> {
 ///
 /// # Errors
 ///
-/// Returns [`Error::Resolve`] for invalid requests, incompatible dependencies,
-/// unsupported targets, or activation failures. Invalid repository paths return
-/// [`Error::PackagePath`].
+/// Returns [`Error::MissingPackage`] when a required package family is absent,
+/// [`Error::UnsupportedPlatform`] for an unsupported target platform,
+/// [`Error::PackageDefinition`] when a repository package definition cannot be
+/// loaded, [`Error::PackagePath`] for invalid repository paths, and
+/// [`Error::Resolve`] for invalid requests, incompatible dependencies,
+/// unsupported architectures, or activation failures.
 pub async fn resolve_env_async(request: &ResolveRequest) -> Result<ResolvedEnv> {
     if request.requests.is_empty() {
         return Err(resolve_error(request, "no package requests were given"));
@@ -62,13 +68,13 @@ pub async fn resolve_env_async(request: &ResolveRequest) -> Result<ResolvedEnv> 
         Some(environment) => normalize_environment(environment.clone()),
         None => normalize_environment(std::env::vars().collect()),
     };
-    let mut runtime = RezRuntime::new(paths)
-        .map_err(|source| resolve_error(request, source.to_string()))?
+    let mut runtime = RezRuntime::new(paths.clone())
+        .map_err(|source| map_runtime_error(request, &paths, source))?
         .with_parent_environment(parent.clone().into_iter().collect());
     if let Some(target) = &request.target {
         runtime = runtime
             .with_target(&target.platform, &target.architecture)
-            .map_err(|source| resolve_error(request, source.to_string()))?;
+            .map_err(|source| map_runtime_error(request, &paths, source))?;
     }
 
     let requests: Vec<String> = request
@@ -80,7 +86,7 @@ pub async fn resolve_env_async(request: &ResolveRequest) -> Result<ResolvedEnv> 
     let resolved = runtime
         .resolve(requests.clone())
         .await
-        .map_err(|source| resolve_error(request, source.to_string()))?;
+        .map_err(|source| map_runtime_error(request, &paths, source))?;
     let (context, environment) = resolved.into_parts();
     let environment = normalize_environment(environment.into_iter().collect());
     let delta = delta_against(&parent, &environment);
@@ -96,6 +102,39 @@ pub async fn resolve_env_async(request: &ResolveRequest) -> Result<ResolvedEnv> 
         resolved_requests: requests,
         package_roots,
     })
+}
+
+fn map_runtime_error(request: &ResolveRequest, paths: &[PathBuf], error: RezRuntimeError) -> Error {
+    match error {
+        RezRuntimeError::InvalidBundle { path } => Error::PackagePath {
+            path,
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid Rez bundle directory",
+            ),
+        },
+        RezRuntimeError::UnsupportedPlatform { platform } => {
+            Error::UnsupportedPlatform { platform }
+        }
+        RezRuntimeError::MissingPackage { requirement } => Error::MissingPackage {
+            request: requirement,
+        },
+        RezRuntimeError::Repository(source) => {
+            let reason = source.to_string();
+            let path = repository_error_path(paths, &reason);
+            Error::PackageDefinition { path, reason }
+        }
+        other => resolve_error(request, other.to_string()),
+    }
+}
+
+fn repository_error_path(paths: &[PathBuf], reason: &str) -> PathBuf {
+    paths
+        .iter()
+        .find(|path| reason.contains(&*path.to_string_lossy()))
+        .or_else(|| paths.first())
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn resolve_error(request: &ResolveRequest, reason: impl Into<String>) -> Error {
