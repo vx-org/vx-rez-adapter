@@ -74,7 +74,16 @@ fn test_resolve_env_includes_implicit_requirements_in_the_solve() {
 fn test_resolve_env_reports_unsatisfied_requirements() {
     let repository = TempDir::new().unwrap();
     package(repository.path(), "application", "1.0.0", "");
-    for selector in ["application-9.9.9", "missing", "!!! not a request"] {
+
+    match RezAdapter::new()
+        .resolve_env(&request(repository.path(), "missing"))
+        .unwrap_err()
+    {
+        Error::MissingPackage { request } => assert_eq!(request, "missing"),
+        other => panic!("unexpected diagnostic for missing package: {other}"),
+    }
+
+    for selector in ["application-9.9.9", "!!! not a request"] {
         let error = RezAdapter::new()
             .resolve_env(&request(repository.path(), selector))
             .unwrap_err();
@@ -85,6 +94,25 @@ fn test_resolve_env_reports_unsatisfied_requirements() {
             }
             other => panic!("unexpected diagnostic: {other}"),
         }
+    }
+}
+
+#[test]
+fn test_resolve_env_reports_invalid_package_definition() {
+    let repository = TempDir::new().unwrap();
+    let broken = repository.path().join("broken/1.0.0");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("package.py"), "def broken(\n").unwrap();
+
+    let error = RezAdapter::new()
+        .resolve_env(&request(repository.path(), "broken"))
+        .unwrap_err();
+    match error {
+        Error::PackageDefinition { path, reason } => {
+            assert_eq!(path, repository.path());
+            assert!(!reason.is_empty());
+        }
+        other => panic!("expected Error::PackageDefinition, got {other}"),
     }
 }
 
@@ -225,7 +253,100 @@ fn test_resolve_env_rejects_invalid_target() {
     package(repository.path(), "application", "1.0.0", "");
     let result = RezAdapter::new()
         .resolve_env(&request(repository.path(), "application").target("unsupported", "x86_64"));
-    assert!(matches!(result, Err(Error::Resolve { .. })));
+    match result {
+        Err(Error::UnsupportedPlatform { platform }) => assert_eq!(platform, "unsupported"),
+        other => panic!("expected Error::UnsupportedPlatform, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_resolve_env_target_matches_arm_64_and_enforces_strict_arch() {
+    let repository = TempDir::new().unwrap();
+    package(repository.path(), "platform", "windows", "");
+    package(repository.path(), "arch", "x86_64", "");
+    package(repository.path(), "arch", "arm_64", "");
+    package(
+        repository.path(),
+        "application",
+        "1.0.0",
+        "variants = [['platform-windows', 'arch-x86_64'], ['platform-windows', 'arch-arm_64']]\n",
+    );
+
+    let resolved = RezAdapter::new()
+        .resolve_env(&request(repository.path(), "application").target("windows", "arm_64"))
+        .unwrap();
+    assert!(
+        resolved
+            .package_roots
+            .iter()
+            .any(|root| root.ends_with("arch/arm_64"))
+    );
+
+    let mismatch = RezAdapter::new()
+        .resolve_env(&request(repository.path(), "application").target("windows", "AMD64"));
+    assert!(
+        matches!(mismatch, Err(Error::Resolve { .. })),
+        "expected Error::Resolve for strict arch mismatch, got {mismatch:?}"
+    );
+}
+
+#[test]
+fn test_resolve_env_multi_repository_first_wins_and_isolates_sources() {
+    let source_a = TempDir::new().unwrap();
+    let source_b = TempDir::new().unwrap();
+    package(
+        source_a.path(),
+        "application",
+        "1.0.0",
+        "def commands():\n    env.SOURCE_ID = 'a'\n",
+    );
+    package(
+        source_b.path(),
+        "application",
+        "1.0.0",
+        "def commands():\n    env.SOURCE_ID = 'b'\n",
+    );
+    let adapter = RezAdapter::new();
+
+    let combined = adapter
+        .resolve_env(
+            &ResolveRequest::new(["application-1.0.0"])
+                .package_paths([source_b.path(), source_a.path()])
+                .parent_environment(Environment::new()),
+        )
+        .unwrap();
+    assert_eq!(combined.environment["SOURCE_ID"], "b");
+
+    let only_a = adapter
+        .resolve_env(&request(source_a.path(), "application-1.0.0"))
+        .unwrap();
+    let only_b = adapter
+        .resolve_env(&request(source_b.path(), "application-1.0.0"))
+        .unwrap();
+    assert_eq!(only_a.environment["SOURCE_ID"], "a");
+    assert_eq!(only_b.environment["SOURCE_ID"], "b");
+}
+
+#[test]
+fn test_resolve_env_relocated_repository_resolves_offline() {
+    let original = TempDir::new().unwrap();
+    let relocated = TempDir::new().unwrap();
+    let orig_pkg = package(
+        original.path(),
+        "application",
+        "1.0.0",
+        "def commands():\n    env.APP_ROOT = '{root}'\n",
+    );
+    let moved_pkg = relocated.path().join("application/1.0.0");
+    fs::create_dir_all(&moved_pkg).unwrap();
+    fs::copy(orig_pkg.join("package.py"), moved_pkg.join("package.py")).unwrap();
+    drop(original);
+
+    let resolved = RezAdapter::new()
+        .resolve_env(&request(relocated.path(), "application-1.0.0"))
+        .unwrap();
+    assert_eq!(PathBuf::from(&resolved.environment["APP_ROOT"]), moved_pkg);
+    assert!(resolved.package_roots.iter().any(|root| root == &moved_pkg));
 }
 
 #[test]

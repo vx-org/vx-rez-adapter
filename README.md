@@ -111,7 +111,7 @@ let environment = delta.apply(&parent);
 
 ## Diagnostics
 
-`Error::Resolve` carries the requested selectors and the SDK diagnostic. `Error::PackagePath` identifies an invalid repository path. `Error::Spawn` identifies the executable that could not start; repository and spawn errors expose the underlying I/O error through `Error::source()`.
+`Error::MissingPackage` reports a missing package family, `Error::UnsupportedPlatform` reports an unsupported target platform, `Error::PackageDefinition` reports an unreadable package definition, and `Error::Resolve` carries the requested selectors and SDK diagnostic for remaining resolution failures. `Error::PackagePath` identifies an invalid repository path. `Error::Spawn` identifies the executable that could not start; repository and spawn errors expose the underlying I/O error through `Error::source()`.
 
 The SDK owns package parsing and Rex semantics. The adapter does not substitute a simplified resolver or interpreter when resolution fails.
 

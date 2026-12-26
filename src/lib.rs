@@ -35,7 +35,10 @@ pub use resolve::{resolve_env, resolve_env_async};
 pub struct ResolveTarget {
     /// Rez platform name, such as `windows`, `linux`, or `osx`.
     pub platform: String,
-    /// Rez architecture name, such as `AMD64`, `x86_64`, or `arm64`.
+    /// Rez architecture name, such as `AMD64`, `x86_64`, or `arm_64`.
+    ///
+    /// Matching against package `arch` variants is strict (for example,
+    /// `AMD64` does not match `arch-x86_64`).
     pub architecture: String,
 }
 
@@ -152,9 +155,12 @@ impl RezAdapter {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Resolve`] when a request cannot be parsed or no package
-    /// satisfies it, and [`Error::PackagePath`] when a configured package path
-    /// cannot be read.
+    /// Returns [`Error::MissingPackage`] when a required package family is
+    /// absent, [`Error::UnsupportedPlatform`] for an unsupported target
+    /// platform, [`Error::PackageDefinition`] when a package definition cannot
+    /// be loaded, [`Error::PackagePath`] when a configured package path cannot
+    /// be read, and [`Error::Resolve`] for other request, dependency, or
+    /// activation failures.
     ///
     /// # Examples
     ///

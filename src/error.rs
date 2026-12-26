@@ -28,6 +28,18 @@ pub enum Error {
         reason: String,
     },
 
+    /// No package family matched a required request.
+    MissingPackage {
+        /// The missing package requirement.
+        request: String,
+    },
+
+    /// The requested target platform is not supported by the runtime SDK.
+    UnsupportedPlatform {
+        /// The unsupported platform identifier.
+        platform: String,
+    },
+
     /// A configured package path does not exist or is not readable.
     PackagePath {
         /// The offending path.
@@ -66,6 +78,12 @@ impl std::fmt::Display for Error {
             Self::Resolve { request, reason } => {
                 write!(f, "failed to resolve request `{request}`: {reason}")
             }
+            Self::MissingPackage { request } => {
+                write!(f, "missing required package `{request}`")
+            }
+            Self::UnsupportedPlatform { platform } => {
+                write!(f, "unsupported target platform `{platform}`")
+            }
             Self::PackagePath { path, .. } => {
                 write!(f, "unusable package path `{}`", path.display())
             }
@@ -87,9 +105,11 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::PackagePath { source, .. } | Self::Spawn { source, .. } => Some(source),
-            Self::NotImplemented { .. } | Self::Resolve { .. } | Self::PackageDefinition { .. } => {
-                None
-            }
+            Self::NotImplemented { .. }
+            | Self::Resolve { .. }
+            | Self::MissingPackage { .. }
+            | Self::UnsupportedPlatform { .. }
+            | Self::PackageDefinition { .. } => None,
         }
     }
 }
